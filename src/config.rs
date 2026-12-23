@@ -601,97 +601,97 @@ pub fn store_path<T: serde::Serialize>(path: PathBuf, cfg: T) -> crate::ResultTy
 }
 
 impl Config {
-pub fn auth_connection_key_epoch() -> u64 {
-        AUTH_CONNECTION_KEY_STATE.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    pub fn get_auth_connection_key() -> String {
-        let epoch = Self::auth_connection_key_epoch();
-        if epoch & 1 != 0 { return String::new(); }
-        let Ok(config) = CONFIG2.read() else { return String::new(); };
-        let key = config.options.get("key").cloned().unwrap_or_default();
-        if Self::auth_connection_key_epoch() != epoch { return String::new(); }
-        key
-    }
-
-    pub fn set_auth_connection_key_if(
-        key: &str,
-        epoch: u64,
-        mut is_current: impl FnMut() -> bool,
-    ) -> AuthConnectionKeyWrite {
-        let mut config = match CONFIG2.try_write() {
-            Ok(config) => config,
-            Err(std::sync::TryLockError::WouldBlock) => return AuthConnectionKeyWrite::Busy,
-            Err(std::sync::TryLockError::Poisoned(_)) => return AuthConnectionKeyWrite::Rejected,
-        };
-        if key.is_empty() || Self::auth_connection_key_epoch() != epoch || !is_current() {
-            return AuthConnectionKeyWrite::Rejected;
+    pub fn auth_connection_key_epoch() -> u64 {
+            AUTH_CONNECTION_KEY_STATE.load(std::sync::atomic::Ordering::Acquire)
         }
-        let Some(active_epoch) = epoch.checked_add(epoch & 1) else { return AuthConnectionKeyWrite::Rejected; };
-        config.options.insert("key".to_owned(), key.to_owned());
-        if !is_current() || AUTH_CONNECTION_KEY_STATE.compare_exchange(
-            epoch, active_epoch, std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire).is_err() {
-            config.options.remove("key");
-            return AuthConnectionKeyWrite::Rejected;
-        }
-        AuthConnectionKeyWrite::Stored
-    }
 
-    fn clear_auth_connection_key_once(epoch: u64) -> bool {
-        let Ok(mut config) = CONFIG2.try_write() else { return false; };
-        if epoch & 1 != 0 && Self::auth_connection_key_epoch() == epoch {
-            config.options.remove("key");
+        pub fn get_auth_connection_key() -> String {
+            let epoch = Self::auth_connection_key_epoch();
+            if epoch & 1 != 0 { return String::new(); }
+            let Ok(config) = CONFIG2.read() else { return String::new(); };
+            let key = config.options.get("key").cloned().unwrap_or_default();
+            if Self::auth_connection_key_epoch() != epoch { return String::new(); }
+            key
         }
-        true
-    }
 
-    fn start_auth_connection_key_cleanup() {
-        use std::sync::atomic::Ordering;
-        if AUTH_CONNECTION_KEY_CLEAR_RUNNING.compare_exchange(
-            false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
-            return;
-        }
-        let worker = std::thread::Builder::new().name("auth-key-cleanup".to_owned()).spawn(|| {
-            loop {
-                let epoch = AUTH_CONNECTION_KEY_PENDING_CLEAR.load(Ordering::Acquire);
-                if epoch == 0 {
-                    AUTH_CONNECTION_KEY_CLEAR_RUNNING.store(false, Ordering::Release);
-                    if AUTH_CONNECTION_KEY_PENDING_CLEAR.load(Ordering::Acquire) == 0
-                        || AUTH_CONNECTION_KEY_CLEAR_RUNNING.compare_exchange(
-                            false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
-                        return;
-                    }
-                    continue;
-                }
-                if Config::clear_auth_connection_key_once(epoch) {
-                    let _ = AUTH_CONNECTION_KEY_PENDING_CLEAR.compare_exchange(
-                        epoch, 0, Ordering::AcqRel, Ordering::Acquire);
-                } else {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
+        pub fn set_auth_connection_key_if(
+            key: &str,
+            epoch: u64,
+            mut is_current: impl FnMut() -> bool,
+        ) -> AuthConnectionKeyWrite {
+            let mut config = match CONFIG2.try_write() {
+                Ok(config) => config,
+                Err(std::sync::TryLockError::WouldBlock) => return AuthConnectionKeyWrite::Busy,
+                Err(std::sync::TryLockError::Poisoned(_)) => return AuthConnectionKeyWrite::Rejected,
+            };
+            if key.is_empty() || Self::auth_connection_key_epoch() != epoch || !is_current() {
+                return AuthConnectionKeyWrite::Rejected;
             }
-        });
-        if worker.is_err() { std::process::abort(); }
-    }
+            let Some(active_epoch) = epoch.checked_add(epoch & 1) else { return AuthConnectionKeyWrite::Rejected; };
+            config.options.insert("key".to_owned(), key.to_owned());
+            if !is_current() || AUTH_CONNECTION_KEY_STATE.compare_exchange(
+                epoch, active_epoch, std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire).is_err() {
+                config.options.remove("key");
+                return AuthConnectionKeyWrite::Rejected;
+            }
+            AuthConnectionKeyWrite::Stored
+        }
 
-    pub fn invalidate_auth_connection_key() -> u64 {
-        use std::sync::atomic::Ordering;
-        let epoch = match AUTH_CONNECTION_KEY_STATE.fetch_update(
-            Ordering::AcqRel, Ordering::Acquire, |state| state.checked_add(2).map(|next| next | 1)) {
-            Ok(previous) => (previous + 2) | 1,
-            Err(_) => std::process::abort(),
-        };
-        AUTH_CONNECTION_KEY_PENDING_CLEAR.fetch_max(epoch, Ordering::AcqRel);
-        if Self::clear_auth_connection_key_once(epoch) {
-            let _ = AUTH_CONNECTION_KEY_PENDING_CLEAR.compare_exchange(
-                epoch, 0, Ordering::AcqRel, Ordering::Acquire);
+        fn clear_auth_connection_key_once(epoch: u64) -> bool {
+            let Ok(mut config) = CONFIG2.try_write() else { return false; };
+            if epoch & 1 != 0 && Self::auth_connection_key_epoch() == epoch {
+                config.options.remove("key");
+            }
+            true
         }
-        if AUTH_CONNECTION_KEY_PENDING_CLEAR.load(Ordering::Acquire) != 0 {
-            Self::start_auth_connection_key_cleanup();
+
+        fn start_auth_connection_key_cleanup() {
+            use std::sync::atomic::Ordering;
+            if AUTH_CONNECTION_KEY_CLEAR_RUNNING.compare_exchange(
+                false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+                return;
+            }
+            let worker = std::thread::Builder::new().name("auth-key-cleanup".to_owned()).spawn(|| {
+                loop {
+                    let epoch = AUTH_CONNECTION_KEY_PENDING_CLEAR.load(Ordering::Acquire);
+                    if epoch == 0 {
+                        AUTH_CONNECTION_KEY_CLEAR_RUNNING.store(false, Ordering::Release);
+                        if AUTH_CONNECTION_KEY_PENDING_CLEAR.load(Ordering::Acquire) == 0
+                            || AUTH_CONNECTION_KEY_CLEAR_RUNNING.compare_exchange(
+                                false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    if Config::clear_auth_connection_key_once(epoch) {
+                        let _ = AUTH_CONNECTION_KEY_PENDING_CLEAR.compare_exchange(
+                            epoch, 0, Ordering::AcqRel, Ordering::Acquire);
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
+            });
+            if worker.is_err() { std::process::abort(); }
         }
-        epoch
-    }
+
+        pub fn invalidate_auth_connection_key() -> u64 {
+            use std::sync::atomic::Ordering;
+            let epoch = match AUTH_CONNECTION_KEY_STATE.fetch_update(
+                Ordering::AcqRel, Ordering::Acquire, |state| state.checked_add(2).map(|next| next | 1)) {
+                Ok(previous) => (previous + 2) | 1,
+                Err(_) => std::process::abort(),
+            };
+            AUTH_CONNECTION_KEY_PENDING_CLEAR.fetch_max(epoch, Ordering::AcqRel);
+            if Self::clear_auth_connection_key_once(epoch) {
+                let _ = AUTH_CONNECTION_KEY_PENDING_CLEAR.compare_exchange(
+                    epoch, 0, Ordering::AcqRel, Ordering::Acquire);
+            }
+            if AUTH_CONNECTION_KEY_PENDING_CLEAR.load(Ordering::Acquire) != 0 {
+                Self::start_auth_connection_key_cleanup();
+            }
+            epoch
+        }
     fn load_<T: serde::Serialize + serde::de::DeserializeOwned + Default + std::fmt::Debug>(
         suffix: &str,
     ) -> T {
